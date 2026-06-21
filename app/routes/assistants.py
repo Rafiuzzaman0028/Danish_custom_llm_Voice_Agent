@@ -13,6 +13,26 @@ from app.config import PIZZERIA_SYSTEM_PROMPT, VAPI_BASE, BACKEND_URL, VAPI_SECR
 from app.vapi_client import upload_file_to_vapi, create_query_tool, attach_tool_to_assistant, vapi_headers, delete_file_from_vapi, create_order_tool
 from app.file_utils import extract_text_from_bytes
 
+def apply_word_replacements(text: str) -> str:
+    """Applies case-insensitive phonetic replacements to the menu text."""
+    if not text:
+        return text
+    try:
+        import re
+        from app.phonetics import DANISH_PHONEME_DICT
+        
+        # Sort keys by length descending to replace longer phrases first
+        sorted_keys = sorted(DANISH_PHONEME_DICT.keys(), key=len, reverse=True)
+        for bad in sorted_keys:
+            good = DANISH_PHONEME_DICT[bad]
+            if bad and good:
+                # Using regex for case-insensitive replacement
+                pattern = re.compile(re.escape(bad), re.IGNORECASE)
+                text = pattern.sub(good, text)
+    except Exception as e:
+        logger.error(f"Error applying word replacements: {e}")
+    return text
+
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
@@ -46,11 +66,12 @@ async def create_assistant(
 
 
     # --- HYBRID KB LOGIC ---
-    MAX_INJECTION_LENGTH = 10000
+    MAX_INJECTION_LENGTH = 100000
     use_query_tool = False
     
     if extracted_texts:
         combined_menu_text = "\n\n".join(extracted_texts)
+        combined_menu_text = apply_word_replacements(combined_menu_text)
         if len(combined_menu_text) <= MAX_INJECTION_LENGTH:
             # Small files: Inject directly into prompt (No RAG needed)
             placeholder = "[The menu data will be extracted from your KB file and placed here. If this section is empty, use 'knowledge-search' for all items.]"
@@ -95,7 +116,8 @@ async def create_assistant(
         "model": "sonic-3.5",
         "voiceId": "a466f9e2-28eb-4bb7-925c-8e8984950700",
         "provider": "cartesia",
-        "language": "da"
+        "language": "da",
+        "pronunciationDictId": "pdict_7HUVgq8owrLCjKXzrpgor3"
     }
 
     model = "gpt-4o"
@@ -129,7 +151,7 @@ async def create_assistant(
         "backchannelingEnabled": False,
         "backgroundDenoisingEnabled": True,
         "startSpeakingPlan": {
-            "waitSeconds": 0.1,
+            "waitSeconds": 0.4,
             "smartEndpointingEnabled": True,
             "smartEndpointingPlan": {
                 "provider": "vapi"
@@ -141,9 +163,9 @@ async def create_assistant(
             }
         },
         "stopSpeakingPlan": {
-            "numWords": 0,
-            "voiceSeconds": 0.3,
-            "backoffSeconds": 0.6
+            "numWords": 3,
+            "voiceSeconds": 0.5,
+            "backoffSeconds": 1
         }
     }
 
@@ -302,7 +324,7 @@ async def add_files_to_assistant(
         get_resp = await client.get(f"{VAPI_BASE}/assistant/{assistant_id}", headers=vapi_headers())
         current_model = get_resp.json().get("model", {}) if get_resp.status_code == 200 else {}
 
-        MAX_INJECTION_LENGTH = 10000
+        MAX_INJECTION_LENGTH = 100000
         
         # We need to re-evaluate size
         all_texts = []
@@ -313,6 +335,7 @@ async def add_files_to_assistant(
         all_texts.extend(new_extracted)
         
         combined_text = "\n\n".join(all_texts)
+        combined_text = apply_word_replacements(combined_text)
         
         if len(combined_text) <= MAX_INJECTION_LENGTH:
             # Small files -> Inject into prompt, remove query_tool if exists
@@ -345,7 +368,7 @@ async def add_files_to_assistant(
                 except: pass
                 assistant.query_tool_id = None
             
-            clean_backend_url = BACKEND_URL.rstrip('/') if BACKEND_URL else "https://test6.fireai.agency"
+            clean_backend_url = BACKEND_URL.rstrip('/') if BACKEND_URL else "https://test24.fireai.agency"
             patch_payload = {
                 "model": {
                     "provider": "custom-llm",
@@ -441,7 +464,7 @@ async def update_assistant(assistant_id: str, data: UpdateAssistant, db: Session
         messages = current_model.get("messages", [])
         updated_messages = [m for m in messages if m.get("role") != "system"]
         updated_messages.insert(0, {"role": "system", "content": data.system_prompt})
-        clean_backend_url = BACKEND_URL.rstrip('/') if BACKEND_URL else "https://test6.fireai.agency"
+        clean_backend_url = BACKEND_URL.rstrip('/') if BACKEND_URL else "https://test24.fireai.agency"
         patch_payload["model"] = {
             "provider": "custom-llm",
             "model": "gpt-4o",
@@ -458,7 +481,7 @@ async def update_assistant(assistant_id: str, data: UpdateAssistant, db: Session
     if data.model is not None:
         assistant.model = "gpt-4o"
         if "model" not in patch_payload:
-            clean_backend_url = BACKEND_URL.rstrip('/') if BACKEND_URL else "https://test6.fireai.agency"
+            clean_backend_url = BACKEND_URL.rstrip('/') if BACKEND_URL else "https://test24.fireai.agency"
             patch_payload["model"] = {
                 "provider": "custom-llm",
                 "model": "gpt-4o",
@@ -476,7 +499,8 @@ async def update_assistant(assistant_id: str, data: UpdateAssistant, db: Session
             "model": "sonic-3.5",
             "voiceId": "a466f9e2-28eb-4bb7-925c-8e8984950700",
             "provider": "cartesia",
-            "language": "da"
+            "language": "da",
+            "pronunciationDictId": "pdict_7HUVgq8owrLCjKXzrpgor3"
         }
         assistant.voice_id = "a466f9e2-28eb-4bb7-925c-8e8984950700"
 
@@ -668,6 +692,7 @@ async def fix_all_assistants_prompt(db: Session = Depends(get_db)):
 
                 if extracted_texts:
                     combined_menu_text = "\n\n".join(extracted_texts)
+                    combined_menu_text = apply_word_replacements(combined_menu_text)
                     placeholder = "[The menu data will be extracted from your KB file and placed here. If this section is empty, use 'knowledge-search' for all items.]"
                     menu_header = "# MENUDATA (STRENG KILDE)\n"
                     
@@ -703,10 +728,11 @@ async def fix_all_assistants_prompt(db: Session = Depends(get_db)):
                     "model": "sonic-3.5",
                     "voiceId": "a466f9e2-28eb-4bb7-925c-8e8984950700",
                     "provider": "cartesia",
-                    "language": "da"
+                    "language": "da",
+                    "pronunciationDictId": "pdict_7HUVgq8owrLCjKXzrpgor3"
                 }
 
-                clean_backend_url = BACKEND_URL.rstrip('/') if BACKEND_URL else "https://test6.fireai.agency"
+                clean_backend_url = BACKEND_URL.rstrip('/') if BACKEND_URL else "https://test24.fireai.agency"
                 patch_payload = {
                     "model": {
                         "provider": "custom-llm",
@@ -729,7 +755,7 @@ async def fix_all_assistants_prompt(db: Session = Depends(get_db)):
                     "backchannelingEnabled": False,
                     "backgroundDenoisingEnabled": True,
                     "startSpeakingPlan": {
-                        "waitSeconds": 0.1,
+                        "waitSeconds": 0.4,
                         "smartEndpointingEnabled": True,
                         "smartEndpointingPlan": {
                             "provider": "vapi"
@@ -741,9 +767,9 @@ async def fix_all_assistants_prompt(db: Session = Depends(get_db)):
                         }
                     },
                     "stopSpeakingPlan": {
-                        "numWords": 0,
-                        "voiceSeconds": 0.3,
-                        "backoffSeconds": 0.6
+                        "numWords": 3,
+                        "voiceSeconds": 0.5,
+                        "backoffSeconds": 1
                     },
                     "voice": current_voice
                 }
